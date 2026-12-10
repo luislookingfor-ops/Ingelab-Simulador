@@ -860,7 +860,7 @@
             <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
               <div>
                 <h2 style="font-size: 1.5rem; font-weight: 800; color: var(--primary); margin: 0;">Maestro de Equipos Ingelab</h2>
-                <p style="font-size: 0.85rem; color: #64748b; margin: 4px 0 0 0;">Visualiza y edita los valores de FOB y PVP de todos los productos en Supabase</p>
+                <p style="font-size: 0.85rem; color: #64748b; margin: 4px 0 0 0;">Visualiza y edita los valores de FOB, PVP y campos sincronizados desde las APIs de Catalyst (047 y 079)</p>
               </div>
               <button 
                 @click="openCreateEquipmentModal" 
@@ -930,9 +930,11 @@
               <thead>
                 <tr style="background: #f8fafc; border-bottom: 2px solid #e2e8f0; color: #475569; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;">
                   <th style="padding: 12px 10px; border-right: 1px solid #e2e8f0;">Línea</th>
+                  <th style="padding: 12px 10px; border-right: 1px solid #e2e8f0;">Modelo</th>
                   <th style="padding: 12px 10px; border-right: 1px solid #e2e8f0;">Marca</th>
                   <th style="padding: 12px 10px; border-right: 1px solid #e2e8f0;">Código</th>
                   <th style="padding: 12px 10px; border-right: 1px solid #e2e8f0;">Nombre/Descripción</th>
+                  <th style="padding: 12px 10px; border-right: 1px solid #e2e8f0; text-align: right;">Stock</th>
                   <th style="padding: 12px 10px; border-right: 1px solid #e2e8f0; text-align: right; width: 130px;">Costo FOB ($)</th>
                   <th style="padding: 12px 10px; border-right: 1px solid #e2e8f0; text-align: right; width: 130px;">PVP ($)</th>
                   <th style="padding: 12px 10px; border-right: 1px solid #e2e8f0;">Tipo</th>
@@ -942,9 +944,11 @@
               <tbody style="color: #334155;">
                 <tr v-for="eq in masterFilters.products" :key="eq.id" style="border-bottom: 1px solid #e2e8f0; transition: background 0.15s ease;" onmouseover="this.style.background='#f1f5f9'" onmouseout="this.style.background='transparent'">
                   <td style="padding: 10px; border-right: 1px solid #e2e8f0; font-weight: 600; color: var(--primary);">{{ eq.linea_negocio || 'SIN LÍNEA' }}</td>
+                  <td style="padding: 10px; border-right: 1px solid #e2e8f0; font-weight: 600;">{{ eq.modelo_equipo || 'N/A' }}</td>
                   <td style="padding: 10px; border-right: 1px solid #e2e8f0; font-weight: 600;">{{ eq.cod_marca || 'SIN MARCA' }}</td>
                   <td style="padding: 10px; border-right: 1px solid #e2e8f0; font-family: monospace; color: #475569;">{{ eq.cod_item }}</td>
                   <td style="padding: 10px; border-right: 1px solid #e2e8f0; font-weight: 700; color: #0f172a;">{{ eq.descripcion }}</td>
+                  <td style="padding: 10px; border-right: 1px solid #e2e8f0; text-align: right; font-weight: 600;">{{ eq.stock ?? 0 }}</td>
                   <td style="padding: 6px 10px; border-right: 1px solid #e2e8f0; text-align: right; background: rgba(21, 128, 61, 0.03);">
                     <input 
                       type="number" 
@@ -969,7 +973,7 @@
                   <td style="padding: 10px;">{{ eq.nacional_importado === 'N' || (eq.nacional_importado && eq.nacional_importado.toUpperCase().startsWith('NAC')) ? 'NACIONAL' : 'IMPORTADO' }}</td>
                 </tr>
                 <tr v-if="masterFilters.products.length === 0">
-                  <td colspan="8" style="padding: 30px; text-align: center; color: #64748b; font-size: 0.9rem;">
+                  <td colspan="10" style="padding: 30px; text-align: center; color: #64748b; font-size: 0.9rem;">
                     Ningún producto coincide con los filtros aplicados.
                   </td>
                 </tr>
@@ -3284,7 +3288,7 @@ export default {
           })
         });
         if (response.ok) {
-          this.showToast('Precios guardados y actualizados en Supabase.', 'success');
+          this.showToast('Precios guardados y actualizados correctamente.', 'success');
           
           // 1. Duplicate price to any other items with same cod_item in the Maestro Equipos list
           if (this.masterFilters.products) {

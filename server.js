@@ -262,47 +262,227 @@ app.post('/users', (req, res) => {
   return res.redirect(303, '/');
 });
 
-const PRODUCTS_CACHE_FILE = path.join(__dirname, 'supabase_products_cache.json');
+import XLSX from 'xlsx';
+
+// Catalyst Serverless APIs (Empresas 047 y 079) - Sin base de datos externa
+const CATALYST_APIS = {
+  clientes047: 'https://funciones-digital-strategy-831038044.development.catalystserverless.com/clientes?pautorizacion=047-1001089458071&pcod_empresa=047',
+  clientes079: 'https://funciones-digital-strategy-831038044.development.catalystserverless.com/clientes?pautorizacion=079-1001176123971&pcod_empresa=079',
+  productos047: 'https://funciones-digital-strategy-831038044.development.catalystserverless.com/productos?pautorizacion=047-1001089458071&pcod_empresa=047',
+  productos079: 'https://funciones-digital-strategy-831038044.development.catalystserverless.com/productos?pautorizacion=079-1001176123971&pcod_empresa=079'
+};
+
+const PRODUCTS_CACHE_FILE = path.join(__dirname, 'catalyst_products_cache.json');
+const LEGACY_PRODUCTS_CACHE_FILE = path.join(__dirname, 'supabase_products_cache.json');
+const CLIENTS_CACHE_FILE = path.join(__dirname, 'catalyst_clients_cache.json');
+const CLIENTS_EXCEL_FILE = path.join(__dirname, 'Clientes Ingelab.xls');
+
 let cachedProducts = [];
+let lastProductsFetch = 0;
+let cachedClients = [];
+let lastClientsFetch = 0;
+const CACHE_TTL_MS = 5 * 60 * 1000;
+
+function extractCatalystArray(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (payload && payload.status === 'failure') return null;
+  if (payload && Array.isArray(payload.data)) return payload.data;
+  if (payload && Array.isArray(payload.items)) return payload.items;
+  if (payload && Array.isArray(payload.productos)) return payload.productos;
+  if (payload && Array.isArray(payload.clientes)) return payload.clientes;
+  return null;
+}
+
+function normalizeProduct(p, idx, empCode = '') {
+  return {
+    id: p.id || idx + 1,
+    empresa: String(p.empresa || p.EMPRESA || empCode || '').trim(),
+    cod_item: String(p.cod_item ?? p.codItem ?? p.COD_ITEM ?? p.codigo ?? '').trim(),
+    descripcion: String(p.descripcion ?? p.DESCRIPCION ?? p.nomItem ?? p.nombre ?? '').trim(),
+    modelo_equipo: String(p.modelo_equipo ?? p.modeloEquipo ?? p.MODELO_EQUIPO ?? p.modelo ?? '').trim(),
+    linea_negocio: String(p.linea_negocio ?? p.lineaNegocio ?? p.LINEA_NEGOCIO ?? p.linea ?? '').trim(),
+    cod_marca: String(p.cod_marca ?? p.codMarca ?? p.COD_MARCA ?? p.marca ?? '').trim(),
+    tipo_producto: String(p.tipo_producto ?? p.tipoProducto ?? p.TIPO_PRODUCTO ?? p.tipo ?? '').trim(),
+    nacional_importado: String(p.nacional_importado ?? p.nacionalImportado ?? p.NACIONAL_IMPORTADO ?? 'I').trim(),
+    fob: Number(p.fob ?? p.FOB ?? p.precioCompra ?? p.costoPromedio ?? 0) || 0,
+    pvp: Number(p.pvp ?? p.PVP ?? p.precioVenta ?? 0) || 0,
+    stock: Number(p.stock ?? p.STOCK ?? p.saldoDisponible ?? 0) || 0
+  };
+}
+
+function normalizeClient(c, idx, empCode = '') {
+  const defaultEmp = empCode === '047' ? 'INGELAB S.A.S' : (empCode === '079' ? 'JORGE ESTRELLA' : '');
+  return {
+    id: c.id || idx + 1,
+    empresa: String(c.empresa ?? c.EMPRESA ?? defaultEmp).trim(),
+    cod_empresa: String(c.cod_empresa ?? c.COD_EMPRESA ?? empCode).trim(),
+    cod_cliente: String(c.cod_cliente ?? c.COD_CLIENTE ?? c.codCliente ?? '').trim(),
+    nombre: String(c.nombre ?? c.NOMBRE ?? c.nomCliente ?? '').trim(),
+    identificacion: String(c.identificacion ?? c.IDENTIFICACION ?? c.ruc ?? '').trim(),
+    sector: String(c.sector ?? c.SECTOR ?? '').trim(),
+    provincia: String(c.provincia ?? c.PROVINCIA ?? '').trim(),
+    clasificacion: String(c.clasificacion ?? c.CLASIFICACION ?? '').trim(),
+    cod_estado: String(c.cod_estado ?? c.COD_ESTADO ?? 'ACT').trim()
+  };
+}
 
 function loadProductsCache() {
-  if (fs.existsSync(PRODUCTS_CACHE_FILE)) {
+  const fileToRead = fs.existsSync(PRODUCTS_CACHE_FILE)
+    ? PRODUCTS_CACHE_FILE
+    : (fs.existsSync(LEGACY_PRODUCTS_CACHE_FILE) ? LEGACY_PRODUCTS_CACHE_FILE : null);
+  if (fileToRead) {
     try {
-      cachedProducts = JSON.parse(fs.readFileSync(PRODUCTS_CACHE_FILE, 'utf8'));
+      const raw = JSON.parse(fs.readFileSync(fileToRead, 'utf8'));
+      if (Array.isArray(raw)) {
+        cachedProducts = raw.map((p, i) => normalizeProduct(p, i, p.empresa || ''));
+      }
     } catch (e) {
       console.error('Error reading products cache:', e.message);
     }
   }
 }
-loadProductsCache();
 
-async function refreshProductsFromSupabase() {
+function loadClientsCache() {
+  if (fs.existsSync(CLIENTS_CACHE_FILE)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(CLIENTS_CACHE_FILE, 'utf8'));
+      if (Array.isArray(raw)) {
+        cachedClients = raw.map((c, i) => normalizeClient(c, i, c.cod_empresa || ''));
+        return;
+      }
+    } catch (e) {
+      console.error('Error reading clients cache:', e.message);
+    }
+  }
+  if (fs.existsSync(CLIENTS_EXCEL_FILE)) {
+    try {
+      const wb = XLSX.readFile(CLIENTS_EXCEL_FILE);
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
+      cachedClients = rows.map((c, i) => normalizeClient(c, i, ''));
+      fs.writeFileSync(CLIENTS_CACHE_FILE, JSON.stringify(cachedClients, null, 2), 'utf8');
+    } catch (e) {
+      console.error('Error seeding clients from Excel:', e.message);
+    }
+  }
+}
+
+loadProductsCache();
+loadClientsCache();
+
+async function fetchCatalystEndpoint(url, timeoutMs = 12000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const offsets = [0, 1000, 2000, 3000, 4000, 5000];
-    const promises = offsets.map(offset => 
-      fetch('https://dqinbvdedshhhqpjwviq.supabase.co/rest/v1/productos?select=id,cod_item,descripcion,modelo_equipo,linea_negocio,cod_marca,tipo_producto,nacional_importado,pvp,fob,stock&limit=1000&offset=' + offset, {
-        headers: {
-          'apikey': 'sb_publishable_gbNggyxHLAPscA-lzhuebw_PuN4Z7U8',
-          'Authorization': 'Bearer sb_publishable_gbNggyxHLAPscA-lzhuebw_PuN4Z7U8'
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    const json = await res.json();
+    return extractCatalystArray(json);
+  } catch (err) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function refreshProductsFromCatalyst(force = false) {
+  if (!force && cachedProducts.length > 0 && (Date.now() - lastProductsFetch) < CACHE_TTL_MS) {
+    return;
+  }
+  lastProductsFetch = Date.now();
+  try {
+    const [arr047, arr079] = await Promise.all([
+      fetchCatalystEndpoint(CATALYST_APIS.productos047),
+      fetchCatalystEndpoint(CATALYST_APIS.productos079)
+    ]);
+
+    const combined = [];
+    const seenKeys = new Set();
+    const existingByCode = new Map(cachedProducts.map(p => [p.cod_item, p]));
+
+    const pushItems = (arr, empCode) => {
+      if (!Array.isArray(arr)) return;
+      for (const raw of arr) {
+        const norm = normalizeProduct(raw, combined.length, empCode);
+        if (!norm.cod_item && !norm.descripcion) continue;
+        const dedupKey = `${norm.cod_item}__${norm.descripcion}`;
+        if (seenKeys.has(dedupKey)) continue;
+        seenKeys.add(dedupKey);
+
+        // Preserve any existing local metadata/prices if API omits them
+        const prev = existingByCode.get(norm.cod_item);
+        if (prev) {
+          if (!norm.modelo_equipo && prev.modelo_equipo) norm.modelo_equipo = prev.modelo_equipo;
+          if (!norm.linea_negocio && prev.linea_negocio) norm.linea_negocio = prev.linea_negocio;
+          if (!norm.cod_marca && prev.cod_marca) norm.cod_marca = prev.cod_marca;
+          if (!norm.tipo_producto && prev.tipo_producto) norm.tipo_producto = prev.tipo_producto;
+          if (!norm.fob && prev.fob) norm.fob = prev.fob;
+          if (!norm.pvp && prev.pvp) norm.pvp = prev.pvp;
         }
-      }).then(r => r.json())
-    );
-    const results = await Promise.all(promises);
-    const all = results.flat();
-    if (all && all.length > 0) {
-      cachedProducts = all;
-      fs.writeFileSync(PRODUCTS_CACHE_FILE, JSON.stringify(all, null, 2), 'utf8');
+        norm.id = combined.length + 1;
+        combined.push(norm);
+      }
+    };
+
+    pushItems(arr047, '047');
+    pushItems(arr079, '079');
+
+    if (combined.length > 0) {
+      cachedProducts = combined;
+      fs.writeFileSync(PRODUCTS_CACHE_FILE, JSON.stringify(combined, null, 2), 'utf8');
+      console.log(`Productos sincronizados desde Catalyst (047 + 079): ${combined.length}`);
+    } else {
+      console.warn('Catalyst productos APIs no devolvieron datos nuevos (timeout/408); usando caché local.');
     }
   } catch (err) {
-    console.warn('Could not refresh products from Supabase, using existing cache:', err.message);
+    console.warn('No se pudo refrescar productos desde Catalyst, usando caché local:', err.message);
+  }
+}
+
+async function refreshClientsFromCatalyst(force = false) {
+  if (!force && cachedClients.length > 0 && (Date.now() - lastClientsFetch) < CACHE_TTL_MS) {
+    return;
+  }
+  lastClientsFetch = Date.now();
+  try {
+    const [arr047, arr079] = await Promise.all([
+      fetchCatalystEndpoint(CATALYST_APIS.clientes047),
+      fetchCatalystEndpoint(CATALYST_APIS.clientes079)
+    ]);
+
+    const combined = [];
+    const seenKeys = new Set();
+
+    const pushClients = (arr, empCode) => {
+      if (!Array.isArray(arr)) return;
+      for (const raw of arr) {
+        const norm = normalizeClient(raw, combined.length, empCode);
+        if (!norm.nombre && !norm.identificacion) continue;
+        const dedupKey = `${norm.empresa}__${norm.cod_cliente}__${norm.identificacion}`;
+        if (seenKeys.has(dedupKey)) continue;
+        seenKeys.add(dedupKey);
+        norm.id = combined.length + 1;
+        combined.push(norm);
+      }
+    };
+
+    pushClients(arr047, '047');
+    pushClients(arr079, '079');
+
+    if (combined.length > 0) {
+      cachedClients = combined;
+      fs.writeFileSync(CLIENTS_CACHE_FILE, JSON.stringify(combined, null, 2), 'utf8');
+      console.log(`Clientes sincronizados desde Catalyst (047 + 079): ${combined.length}`);
+    } else {
+      console.warn('Catalyst clientes APIs no devolvieron datos nuevos (timeout/408); usando caché local.');
+    }
+  } catch (err) {
+    console.warn('No se pudo refrescar clientes desde Catalyst, usando caché local:', err.message);
   }
 }
 
 // Route: GET /api/productos/filtros
 app.get('/api/productos/filtros', async (req, res) => {
-  if (!cachedProducts || cachedProducts.length === 0) {
-    await refreshProductsFromSupabase();
-  }
+  await refreshProductsFromCatalyst(req.query.refresh === '1');
 
   const lineas = Array.from(new Set(cachedProducts.map(p => p.linea_negocio).filter(Boolean))).sort();
   const modelos = Array.from(new Set(cachedProducts.map(p => p.modelo_equipo).filter(Boolean))).sort();
@@ -322,9 +502,7 @@ app.get('/api/productos/filtros', async (req, res) => {
 
 // Route: GET /api/productos
 app.get('/api/productos', async (req, res) => {
-  if (!cachedProducts || cachedProducts.length === 0) {
-    await refreshProductsFromSupabase();
-  }
+  await refreshProductsFromCatalyst(req.query.refresh === '1');
 
   const { linea_negocio, modelo_equipo, cod_marca, tipo_producto, nacional_importado, search } = req.query;
   let list = cachedProducts;
@@ -351,14 +529,16 @@ app.get('/api/productos', async (req, res) => {
   }
   if (search) {
     const s = search.toLowerCase();
-    list = list.filter(p => 
-      (p.descripcion && p.descripcion.toLowerCase().includes(s)) || 
-      (p.cod_item && p.cod_item.toLowerCase().includes(s))
+    list = list.filter(p =>
+      (p.descripcion && p.descripcion.toLowerCase().includes(s)) ||
+      (p.cod_item && p.cod_item.toLowerCase().includes(s)) ||
+      (p.modelo_equipo && p.modelo_equipo.toLowerCase().includes(s))
     );
   }
 
   const mapped = list.map(p => ({
     id: p.id,
+    empresa: p.empresa || '',
     cod_item: p.cod_item,
     descripcion: p.descripcion,
     modelo_equipo: p.modelo_equipo,
@@ -380,65 +560,67 @@ app.get('/api/productos', async (req, res) => {
   res.json(mapped.slice(0, 300));
 });
 
-// Route: PUT /api/productos/:id (Update product price)
+// Route: PUT /api/productos/:id (Update product price locally without external DB)
 app.put('/api/productos/:id', async (req, res) => {
   const { id } = req.params;
   const { fob, pvp } = req.body;
 
   const idx = cachedProducts.findIndex(p => String(p.id) === String(id));
   if (idx !== -1) {
-    cachedProducts[idx].fob = fob;
-    cachedProducts[idx].pvp = pvp;
+    const codItem = cachedProducts[idx].cod_item;
+    cachedProducts.forEach(p => {
+      if (String(p.id) === String(id) || (codItem && p.cod_item === codItem)) {
+        p.fob = Number(fob) || 0;
+        p.pvp = Number(pvp) || 0;
+      }
+    });
+    try {
+      fs.writeFileSync(PRODUCTS_CACHE_FILE, JSON.stringify(cachedProducts, null, 2), 'utf8');
+    } catch (e) {
+      console.error('Error saving products cache:', e.message);
+    }
   }
 
-  try {
-    fetch(`https://dqinbvdedshhhqpjwviq.supabase.co/rest/v1/productos?id=eq.${id}`, {
-      method: 'PATCH',
-      headers: {
-        'apikey': 'sb_publishable_gbNggyxHLAPscA-lzhuebw_PuN4Z7U8',
-        'Authorization': 'Bearer sb_publishable_gbNggyxHLAPscA-lzhuebw_PuN4Z7U8',
-        'Content-Type': 'application/json',
-        'Prefer': 'return=minimal'
-      },
-      body: JSON.stringify({ fob, pvp })
-    }).catch(e => console.error('Error updating Supabase:', e.message));
-  } catch (e) {
-    // ignore
-  }
-
-  res.json({ id, fob, pvp, success: true });
+  res.json({ id, fob: Number(fob) || 0, pvp: Number(pvp) || 0, success: true });
 });
 
-// Route: GET /api/clientes/filtros (Proxy to Supabase clients microservice)
+// Route: GET /api/clientes/filtros (Directo desde APIs Catalyst 047 & 079)
 app.get('/api/clientes/filtros', async (req, res) => {
-  try {
-    const response = await fetch('http://127.0.0.1:3000/api/clientes/filtros');
-    if (response.ok) {
-      const data = await response.json();
-      return res.json(data);
-    }
-    return res.status(response.status).json({ error: 'Error del microservicio de clientes' });
-  } catch (err) {
-    console.error('Error proxying /api/clientes/filtros:', err.message);
-    return res.status(500).json({ error: 'No se pudo conectar al microservicio de clientes (puerto 3000): ' + err.message });
-  }
+  await refreshClientsFromCatalyst(req.query.refresh === '1');
+  const empresas = Array.from(new Set(cachedClients.map(c => c.empresa).filter(Boolean))).sort();
+  const sectores = Array.from(new Set(cachedClients.map(c => c.sector).filter(Boolean))).sort();
+  const provincias = Array.from(new Set(cachedClients.map(c => c.provincia).filter(Boolean))).sort();
+  return res.json({ empresas, sectores, provincias });
 });
 
-// Route: GET /api/clientes (Proxy to Supabase clients microservice)
+// Route: GET /api/clientes (Directo desde APIs Catalyst 047 & 079)
 app.get('/api/clientes', async (req, res) => {
-  try {
-    const qs = new URLSearchParams(req.query).toString();
-    const url = 'http://127.0.0.1:3000/api/clientes' + (qs ? `?${qs}` : '');
-    const response = await fetch(url);
-    if (response.ok) {
-      const data = await response.json();
-      return res.json(data);
-    }
-    return res.status(response.status).json({ error: 'Error del microservicio de clientes' });
-  } catch (err) {
-    console.error('Error proxying /api/clientes:', err.message);
-    return res.status(500).json({ error: 'No se pudo conectar al microservicio de clientes (puerto 3000): ' + err.message });
+  await refreshClientsFromCatalyst(req.query.refresh === '1');
+  const { empresa, sector, provincia, search } = req.query;
+  let list = cachedClients;
+
+  if (empresa) {
+    const eNorm = empresa.trim().toUpperCase();
+    list = list.filter(c => (c.empresa || '').toUpperCase() === eNorm);
   }
+  if (sector) {
+    const sNorm = sector.trim().toUpperCase();
+    list = list.filter(c => (c.sector || '').toUpperCase() === sNorm);
+  }
+  if (provincia) {
+    const pNorm = provincia.trim().toUpperCase();
+    list = list.filter(c => (c.provincia || '').toUpperCase() === pNorm);
+  }
+  if (search) {
+    const q = search.trim().toLowerCase();
+    list = list.filter(c =>
+      (c.nombre && c.nombre.toLowerCase().includes(q)) ||
+      (c.identificacion && c.identificacion.toLowerCase().includes(q)) ||
+      (c.cod_cliente && String(c.cod_cliente).toLowerCase().includes(q))
+    );
+  }
+
+  return res.json(list.slice(0, 200));
 });
 
 // Route: POST /simulations (Save scenario)
