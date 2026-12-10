@@ -326,6 +326,68 @@ function normalizeClient(c, idx, empCode = '') {
   };
 }
 
+function deduplicateProducts(list) {
+  const map = new Map();
+  for (let i = 0; i < list.length; i++) {
+    const item = normalizeProduct(list[i], i, list[i].empresa || '');
+    const codeKey = item.cod_item.toUpperCase();
+    const descKey = item.descripcion.toUpperCase();
+    const key = codeKey || descKey;
+    if (!key) continue;
+
+    if (!map.has(key)) {
+      map.set(key, item);
+    } else {
+      const existing = map.get(key);
+      if (!existing.descripcion && item.descripcion) existing.descripcion = item.descripcion;
+      if (!existing.modelo_equipo && item.modelo_equipo) existing.modelo_equipo = item.modelo_equipo;
+      if (!existing.linea_negocio && item.linea_negocio) existing.linea_negocio = item.linea_negocio;
+      if (!existing.cod_marca && item.cod_marca) existing.cod_marca = item.cod_marca;
+      if (!existing.tipo_producto && item.tipo_producto) existing.tipo_producto = item.tipo_producto;
+      if (!existing.fob && item.fob) existing.fob = item.fob;
+      if (!existing.pvp && item.pvp) existing.pvp = item.pvp;
+      if (item.empresa && existing.empresa && item.empresa !== existing.empresa) {
+        existing.stock = (Number(existing.stock) || 0) + (Number(item.stock) || 0);
+      } else if (!existing.stock && item.stock) {
+        existing.stock = item.stock;
+      }
+    }
+  }
+  return Array.from(map.values()).map((p, idx) => ({ ...p, id: idx + 1 }));
+}
+
+function deduplicateClients(list) {
+  const map = new Map();
+  for (let i = 0; i < list.length; i++) {
+    const item = normalizeClient(list[i], i, list[i].cod_empresa || '');
+    const idVal = item.identificacion.toUpperCase();
+    const nameVal = item.nombre.toUpperCase();
+    const isGenericId = !idVal || idVal === '9999999999999' || idVal === '0000000000' || idVal === '0000000000000';
+    const key = isGenericId ? `NAME__${nameVal}` : `ID__${idVal}`;
+    if (!nameVal && isGenericId) continue;
+
+    if (!map.has(key)) {
+      item.empresas = item.empresa ? [item.empresa] : [];
+      map.set(key, item);
+    } else {
+      const existing = map.get(key);
+      if (item.empresa && !existing.empresas.includes(item.empresa)) {
+        existing.empresas.push(item.empresa);
+      }
+      // Prefer INGELAB S.A.S as primary empresa if present
+      if (item.empresa === 'INGELAB S.A.S') {
+        existing.empresa = 'INGELAB S.A.S';
+      }
+      if (!existing.sector && item.sector) existing.sector = item.sector;
+      if ((!existing.provincia || existing.provincia === 'Código no válido') && item.provincia && item.provincia !== 'Código no válido') {
+        existing.provincia = item.provincia;
+      }
+      if (!existing.cod_cliente && item.cod_cliente) existing.cod_cliente = item.cod_cliente;
+    }
+  }
+  return Array.from(map.values()).map((c, idx) => ({ ...c, id: idx + 1 }));
+}
+
 function loadProductsCache() {
   const fileToRead = fs.existsSync(PRODUCTS_CACHE_FILE)
     ? PRODUCTS_CACHE_FILE
@@ -334,7 +396,10 @@ function loadProductsCache() {
     try {
       const raw = JSON.parse(fs.readFileSync(fileToRead, 'utf8'));
       if (Array.isArray(raw)) {
-        cachedProducts = raw.map((p, i) => normalizeProduct(p, i, p.empresa || ''));
+        cachedProducts = deduplicateProducts(raw);
+        if (cachedProducts.length !== raw.length || !fs.existsSync(PRODUCTS_CACHE_FILE)) {
+          fs.writeFileSync(PRODUCTS_CACHE_FILE, JSON.stringify(cachedProducts, null, 2), 'utf8');
+        }
       }
     } catch (e) {
       console.error('Error reading products cache:', e.message);
@@ -347,7 +412,10 @@ function loadClientsCache() {
     try {
       const raw = JSON.parse(fs.readFileSync(CLIENTS_CACHE_FILE, 'utf8'));
       if (Array.isArray(raw)) {
-        cachedClients = raw.map((c, i) => normalizeClient(c, i, c.cod_empresa || ''));
+        cachedClients = deduplicateClients(raw);
+        if (cachedClients.length !== raw.length) {
+          fs.writeFileSync(CLIENTS_CACHE_FILE, JSON.stringify(cachedClients, null, 2), 'utf8');
+        }
         return;
       }
     } catch (e) {
@@ -358,7 +426,7 @@ function loadClientsCache() {
     try {
       const wb = XLSX.readFile(CLIENTS_EXCEL_FILE);
       const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
-      cachedClients = rows.map((c, i) => normalizeClient(c, i, ''));
+      cachedClients = deduplicateClients(rows);
       fs.writeFileSync(CLIENTS_CACHE_FILE, JSON.stringify(cachedClients, null, 2), 'utf8');
     } catch (e) {
       console.error('Error seeding clients from Excel:', e.message);
@@ -395,21 +463,17 @@ async function refreshProductsFromCatalyst(force = false) {
       fetchCatalystEndpoint(CATALYST_APIS.productos079)
     ]);
 
-    const combined = [];
-    const seenKeys = new Set();
-    const existingByCode = new Map(cachedProducts.map(p => [p.cod_item, p]));
+    const rawMerged = [];
+    const existingByCode = new Map(cachedProducts.map(p => [p.cod_item.toUpperCase(), p]));
 
     const pushItems = (arr, empCode) => {
       if (!Array.isArray(arr)) return;
       for (const raw of arr) {
-        const norm = normalizeProduct(raw, combined.length, empCode);
+        const norm = normalizeProduct(raw, rawMerged.length, empCode);
         if (!norm.cod_item && !norm.descripcion) continue;
-        const dedupKey = `${norm.cod_item}__${norm.descripcion}`;
-        if (seenKeys.has(dedupKey)) continue;
-        seenKeys.add(dedupKey);
 
         // Preserve any existing local metadata/prices if API omits them
-        const prev = existingByCode.get(norm.cod_item);
+        const prev = existingByCode.get(norm.cod_item.toUpperCase());
         if (prev) {
           if (!norm.modelo_equipo && prev.modelo_equipo) norm.modelo_equipo = prev.modelo_equipo;
           if (!norm.linea_negocio && prev.linea_negocio) norm.linea_negocio = prev.linea_negocio;
@@ -418,13 +482,14 @@ async function refreshProductsFromCatalyst(force = false) {
           if (!norm.fob && prev.fob) norm.fob = prev.fob;
           if (!norm.pvp && prev.pvp) norm.pvp = prev.pvp;
         }
-        norm.id = combined.length + 1;
-        combined.push(norm);
+        rawMerged.push(norm);
       }
     };
 
     pushItems(arr047, '047');
     pushItems(arr079, '079');
+
+    const combined = deduplicateProducts(rawMerged);
 
     if (combined.length > 0) {
       cachedProducts = combined;
@@ -449,24 +514,20 @@ async function refreshClientsFromCatalyst(force = false) {
       fetchCatalystEndpoint(CATALYST_APIS.clientes079)
     ]);
 
-    const combined = [];
-    const seenKeys = new Set();
-
+    const rawMerged = [];
     const pushClients = (arr, empCode) => {
       if (!Array.isArray(arr)) return;
       for (const raw of arr) {
-        const norm = normalizeClient(raw, combined.length, empCode);
+        const norm = normalizeClient(raw, rawMerged.length, empCode);
         if (!norm.nombre && !norm.identificacion) continue;
-        const dedupKey = `${norm.empresa}__${norm.cod_cliente}__${norm.identificacion}`;
-        if (seenKeys.has(dedupKey)) continue;
-        seenKeys.add(dedupKey);
-        norm.id = combined.length + 1;
-        combined.push(norm);
+        rawMerged.push(norm);
       }
     };
 
     pushClients(arr047, '047');
     pushClients(arr079, '079');
+
+    const combined = deduplicateClients(rawMerged);
 
     if (combined.length > 0) {
       cachedClients = combined;
@@ -601,7 +662,11 @@ app.get('/api/clientes', async (req, res) => {
 
   if (empresa) {
     const eNorm = empresa.trim().toUpperCase();
-    list = list.filter(c => (c.empresa || '').toUpperCase() === eNorm);
+    list = list.filter(c =>
+      Array.isArray(c.empresas) && c.empresas.length > 0
+        ? c.empresas.some(e => e.toUpperCase() === eNorm)
+        : (c.empresa || '').toUpperCase() === eNorm
+    );
   }
   if (sector) {
     const sNorm = sector.trim().toUpperCase();
