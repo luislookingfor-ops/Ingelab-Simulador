@@ -2,7 +2,6 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { getExcelData } from './app/Bin/parse_vencimientos.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -305,7 +304,7 @@ function normalizeProduct(p, idx, empCode = '') {
     tipo_producto: String(p.tipo_producto ?? p.tipoProducto ?? p.TIPO_PRODUCTO ?? p.tipo ?? '').trim(),
     nacional_importado: String(p.nacional_importado ?? p.nacionalImportado ?? p.NACIONAL_IMPORTADO ?? 'I').trim(),
     fob: Number(p.fob ?? p.FOB ?? p.precioCompra ?? p.costoPromedio ?? 0) || 0,
-    pvp: Number(p.pvp ?? p.PVP ?? p.precioVenta ?? 0) || 0,
+    pvp: Number(p.precioPvp ?? p.PRECIO_PVP ?? p.precio_pvp ?? p.pvp ?? p.PVP ?? p.precioVenta ?? 0) || 0,
     stock: Number(p.stock ?? p.STOCK ?? p.saldoDisponible ?? 0) || 0
   };
 }
@@ -877,21 +876,6 @@ app.put('/equipments/:id', (req, res) => {
     };
   }
   return res.redirect(303, '/');
-});
-
-// Route: GET /api/catalyst-productos (Serves Excel vencimientos data)
-app.get('/api/catalyst-productos', async (req, res) => {
-  const company = req.query.pcod_empresa;
-  if (company !== '047' && company !== '079') {
-    return res.status(400).json({ error: 'Invalid company code' });
-  }
-
-  try {
-    const data = await getExcelData(company);
-    return res.json(data);
-  } catch (err) {
-    return res.status(500).json({ error: err.message });
-  }
 });
 
 // Route: DELETE /equipments/:id (Delete equipment)
